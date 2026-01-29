@@ -11,4 +11,10 @@
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\WellnessTracer.Domain\WellnessTracer.Domain.csproj" />
+    <ProjectReference Include="..\WellnessTracer.Application\WellnessTracer.Application.csproj" />
+    <ProjectReference Include="..\WellnessTracer.Infrastructure\WellnessTracer.Infrastructure.csproj" />
+  </ItemGroup>
+
 </Project>
