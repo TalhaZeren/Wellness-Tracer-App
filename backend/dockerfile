@@ -2,38 +2,33 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
-# Solution dosyasını kopyala
+# Copy solution file
 COPY WellnessTracer.sln ./
 
-# Tüm csproj dosyalarını katman katman kopyala (cache-friendly)
+# Copy csproj files for layer caching
 COPY src/WellnessTracer.Domain/WellnessTracer.Domain.csproj src/WellnessTracer.Domain/
 COPY src/WellnessTracer.Application/WellnessTracer.Application.csproj src/WellnessTracer.Application/
 COPY src/WellnessTracer.Infrastructure/WellnessTracer.Infrastructure.csproj src/WellnessTracer.Infrastructure/
 COPY src/WellnessTracer.Api/WellnessTracer.Api.csproj src/WellnessTracer.Api/
 
-# Restore dependencies (bu katman cache'lenecek)
-RUN dotnet restore src/WellnessTracer.Api/WellnessTracer.Api.csproj
+# Restore dependencies
+RUN dotnet restore
 
-# Tüm kaynak kodları kopyala
+# Copy all source code
 COPY src/ src/
 
 # Publish
 RUN dotnet publish src/WellnessTracer.Api/WellnessTracer.Api.csproj \
     -c Release \
-    -o /app/publish \
-    --no-restore
+    -o /app/publish
 
 # Runtime stage
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app
 
-# Health check ekleyelim (opsiyonel ama best practice)
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8080/health || exit 1
-
 EXPOSE 8080
 
-# Published files'ı kopyala
+# Copy published files
 COPY --from=build /app/publish .
 
 ENTRYPOINT ["dotnet", "WellnessTracer.Api.dll"]

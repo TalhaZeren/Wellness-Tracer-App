@@ -16,11 +16,13 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    networks:
+      - wellness_network
 
   api:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      dockerfile: dockerfile
     container_name: wellness_api
     environment:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT}
@@ -36,3 +38,7 @@ services:
 
 volumes:
   wellness_pgdata:
+
+networks:
+  wellness_network: 
+    driver: bridge
