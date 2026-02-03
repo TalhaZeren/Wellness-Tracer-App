@@ -24,7 +24,7 @@ namespace WellnessTracer.Domain.Entites
         // All lists that Users use.
         public ICollection<WaterIntake> WaterIntakes { get; set; } = new List<WaterIntake>();
         public ICollection<Exercise> Exercises { get; set; } = new List<Exercise>();
-        public ICollection<Sleep> Sleeps { get; set; } = new List<Sleep>();
+        public ICollection<Sleep> SleepRecords { get; set; } = new List<Sleep>();
         public ICollection<MoodEntry> MoodEntries { get; set; } = new List<MoodEntry>();
         public ICollection<Medication> Medications { get; set; } = new List<Medication>();
         public ICollection<Reminder> Reminders { get; set; } = new List<Reminder>();

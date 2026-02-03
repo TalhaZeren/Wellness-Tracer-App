@@ -18,6 +18,8 @@ namespace WellnessTracer.Domain.Entites
         // To track when the last notification was sent. Thus users are able to understand when they were last notified.
         public DateTime LastNotifiedAt { get; set; } 
         public DateTime NextNotificationAt { get; set; }
+        public Guid? MedicationId { get; set; } // For foreign key relationship with Medication entity.
+
         public bool IsPlaySound { get; set; } // to understand whether sound is enabled for this reminder or not.
         public bool IsVibrate { get; set; } // to understand whether vibration is enabled for this reminder or not.
 

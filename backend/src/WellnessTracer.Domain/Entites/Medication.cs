@@ -7,7 +7,7 @@ namespace WellnessTracer.Domain.Entites
     public class Medication : BaseEntity
     {
         
-        public Guid userId { get; set; }
+        public Guid UserId { get; set; } 
 
         public string Name { get; set; } = null!; // the name of the medication that is being taken.
 
@@ -16,7 +16,7 @@ namespace WellnessTracer.Domain.Entites
         // how often the medication is taken.
         public string Frequency { get; set; } = string.Empty; // We navigate this property into Reminder.cs
 
-        public TimeSpan? TimeOfDay { get; set; } 
+        public TimeSpan? TimeOfDay { get; set; } // We navigate this property into Reminder.cs
 
         public DateTime StartDate { get; set; } // when the medication regimen started.
         public DateTime? EndDate { get; set; } 

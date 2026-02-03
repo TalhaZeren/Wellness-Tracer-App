@@ -4,7 +4,7 @@ namespace WellnessTracer.Domain.Common
     {
         public Guid Id { get; set; } // for super unique identification.
 
-        public DateTime CreadedAt { get; set; } // to track when the entity was created.
+        public DateTime CreatedAt { get; set; } // to track when the entity was created.
 
         public DateTime UpdatedAt { get; set; } // to track when the entity was last updated.
 
@@ -13,7 +13,7 @@ namespace WellnessTracer.Domain.Common
         protected BaseEntity()
         {
             Id = Guid.NewGuid();
-            CreadedAt = DateTime.UtcNow; 
+            CreatedAt = DateTime.UtcNow; 
             IsDeleted = false; // False has been given as default value because when an entity is created, it is not deleted.
         }
 
