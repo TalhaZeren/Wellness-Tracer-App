@@ -10,7 +10,7 @@ namespace WellnessTracer.Domain.Entites
        public int AmountInMilliliters { get; set; }
 
         // It shows when the water was consumed
-        public DateTime ConsumedAt { get; set; }
+        public DateTime ConsumedAt { get; set; } = DateTime.UtcNow;
 
         public string? Note { get; set; }
 

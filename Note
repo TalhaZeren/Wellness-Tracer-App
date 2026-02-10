@@ -1,0 +1,2291 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using WellnessTracer.Application.DTOs.Auth;
+using WellnessTracer.Application.DTOs.User;
+using WellnessTracer.Application.Interfaces;
+using WellnessTracer.Domain.Entities;
+
+namespace WellnessTracer.Api.Controllers;
+
+/// <summary>
+/// Authentication Controller
+/// Register, Login, Logout endpoint'leri
+/// </summary>
+[ApiController]
+[Route("api/[controller]")]
+public class AuthController : ControllerBase
+{
+    private readonly UserManager<User> _userManager;
+    private readonly SignInManager<User> _signInManager;
+    private readonly IJwtService _jwtService;
+    private readonly ILogger<AuthController> _logger;
+
+    public AuthController(
+        UserManager<User> userManager,
+        SignInManager<User> signInManager,
+        IJwtService jwtService,
+        ILogger<AuthController> logger)
+    {
+        _userManager = userManager;
+        _signInManager = signInManager;
+        _jwtService = jwtService;
+        _logger = logger;
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // REGISTER - Yeni Kullanıcı Kaydı
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Yeni kullanıcı kaydı
+    /// </summary>
+    /// <param name="dto">Kayıt bilgileri</param>
+    /// <returns>JWT Token ve kullanıcı bilgileri</returns>
+    [HttpPost("register")]
+    [AllowAnonymous] // Token olmadan erişilebilir
+    public async Task<IActionResult> Register([FromBody] RegisterDto dto)
+    {
+        try
+        {
+            // 1. Model validation (otomatik - DataAnnotations sayesinde)
+            if (!ModelState.IsValid)
+            {
+                return BadRequest(ModelState);
+            }
+
+            // 2. Email kontrolü (unique mi?)
+            var existingUser = await _userManager.FindByEmailAsync(dto.Email);
+            if (existingUser != null)
+            {
+                return BadRequest(new { message = "Bu email adresi zaten kullanılıyor" });
+            }
+
+            // 3. UserName kontrolü (unique mi?)
+            var existingUserName = await _userManager.FindByNameAsync(dto.UserName);
+            if (existingUserName != null)
+            {
+                return BadRequest(new { message = "Bu kullanıcı adı zaten kullanılıyor" });
+            }
+
+            // 4. Yeni User oluştur
+            var user = new User
+            {
+                FirstName = dto.FirstName,
+                LastName = dto.LastName,
+                Email = dto.Email,
+                UserName = dto.UserName,
+                DateOfBirth = dto.DateOfBirth,
+                Gender = dto.Gender,
+                EmailConfirmed = false // Email confirmation gerekli (ileride)
+            };
+
+            // 5. User'ı database'e kaydet (şifre hash'lenerek)
+            var result = await _userManager.CreateAsync(user, dto.Password);
+
+            if (!result.Succeeded)
+            {
+                // Hata varsa detayları döndür
+                var errors = result.Errors.Select(e => e.Description);
+                return BadRequest(new { message = "Kullanıcı oluşturulamadı", errors });
+            }
+
+            // 6. JWT Token üret
+            var token = _jwtService.GenerateToken(user);
+            var expiration = _jwtService.GetTokenExpiration();
+
+            // 7. Response oluştur
+            var response = new AuthResponseDto
+            {
+                Token = token,
+                ExpiresAt = expiration,
+                User = new UserDto
+                {
+                    Id = user.Id,
+                    FirstName = user.FirstName,
+                    LastName = user.LastName,
+                    FullName = user.FullName,
+                    Email = user.Email!,
+                    UserName = user.UserName!,
+                    DateOfBirth = user.DateOfBirth,
+                    Gender = user.Gender,
+                    Height = user.Height,
+                    Weight = user.Weight,
+                    BMI = user.BMI,
+                    Age = user.Age,
+                    CreatedAt = user.CreatedAt
+                },
+                Message = "Kayıt başarılı! Hoş geldiniz!"
+            };
+
+            _logger.LogInformation("Yeni kullanıcı kaydedildi: {Email}", user.Email);
+
+            return Ok(response);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Register hatası");
+            return StatusCode(500, new { message = "Bir hata oluştu" });
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // LOGIN - Kullanıcı Girişi
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Kullanıcı girişi
+    /// </summary>
+    /// <param name="dto">Giriş bilgileri (email, password)</param>
+    /// <returns>JWT Token ve kullanıcı bilgileri</returns>
+    [HttpPost("login")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Login([FromBody] LoginDto dto)
+    {
+        try
+        {
+            if (!ModelState.IsValid)
+            {
+                return BadRequest(ModelState);
+            }
+
+            // 1. Kullanıcıyı email ile bul
+            var user = await _userManager.FindByEmailAsync(dto.Email);
+            if (user == null)
+            {
+                return Unauthorized(new { message = "Email veya şifre hatalı" });
+            }
+
+            // 2. Şifre kontrolü
+            var result = await _signInManager.CheckPasswordSignInAsync(
+                user, 
+                dto.Password, 
+                lockoutOnFailure: true // 5 yanlış denemede hesap kilitleme
+            );
+
+            if (!result.Succeeded)
+            {
+                if (result.IsLockedOut)
+                {
+                    return StatusCode(423, new { message = "Hesabınız geçici olarak kilitlendi. Lütfen daha sonra tekrar deneyin." });
+                }
+
+                return Unauthorized(new { message = "Email veya şifre hatalı" });
+            }
+
+            // 3. JWT Token üret
+            var token = _jwtService.GenerateToken(user);
+            var expiration = _jwtService.GetTokenExpiration();
+
+            // 4. Response oluştur
+            var response = new AuthResponseDto
+            {
+                Token = token,
+                ExpiresAt = expiration,
+                User = new UserDto
+                {
+                    Id = user.Id,
+                    FirstName = user.FirstName,
+                    LastName = user.LastName,
+                    FullName = user.FullName,
+                    Email = user.Email!,
+                    UserName = user.UserName!,
+                    DateOfBirth = user.DateOfBirth,
+                    Gender = user.Gender,
+                    Height = user.Height,
+                    Weight = user.Weight,
+                    BMI = user.BMI,
+                    Age = user.Age,
+                    CreatedAt = user.CreatedAt
+                },
+                Message = "Giriş başarılı! Hoş geldiniz!"
+            };
+
+            _logger.LogInformation("Kullanıcı giriş yaptı: {Email}", user.Email);
+
+            return Ok(response);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Login hatası");
+            return StatusCode(500, new { message = "Bir hata oluştu" });
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // ME - Mevcut Kullanıcı Bilgisi
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Giriş yapmış kullanıcının bilgilerini döndürür
+    /// </summary>
+    /// <returns>Kullanıcı bilgileri</returns>
+    [HttpGet("me")]
+    [Authorize] // ← Token gerekli!
+    public async Task<IActionResult> GetCurrentUser()
+    {
+        try
+        {
+            // Token'dan User ID'yi al
+            var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+            if (string.IsNullOrEmpty(userId))
+            {
+                return Unauthorized(new { message = "Geçersiz token" });
+            }
+
+            // User'ı database'den getir
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null)
+            {
+                return NotFound(new { message = "Kullanıcı bulunamadı" });
+            }
+
+            // DTO'ya çevir
+            var userDto = new UserDto
+            {
+                Id = user.Id,
+                FirstName = user.FirstName,
+                LastName = user.LastName,
+                FullName = user.FullName,
+                Email = user.Email!,
+                UserName = user.UserName!,
+                DateOfBirth = user.DateOfBirth,
+                Gender = user.Gender,
+                Height = user.Height,
+                Weight = user.Weight,
+                BMI = user.BMI,
+                Age = user.Age,
+                CreatedAt = user.CreatedAt
+            };
+
+            return Ok(userDto);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "GetCurrentUser hatası");
+            return StatusCode(500, new { message = "Bir hata oluştu" });
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // LOGOUT - Çıkış (Client-side, token sil)
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Kullanıcı çıkışı (bilgilendirme endpoint'i)
+    /// Gerçek logout client-side yapılır (token silinir)
+    /// </summary>
+    /// <returns>Başarı mesajı</returns>
+    [HttpPost("logout")]
+    [Authorize]
+    public IActionResult Logout()
+    {
+        // JWT stateless olduğu için server-side logout yok
+        // Client token'ı silmeli
+        
+        var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        _logger.LogInformation("Kullanıcı çıkış yaptı: {UserId}", userId);
+
+        return Ok(new { message = "Çıkış başarılı. Token'ı silebilirsiniz." });
+    }
+}
+
+
+
+
+
+code Controllers/WaterIntakeController.cs
+
+
+
+
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
+using WellnessTracer.Application.DTOs.WaterIntake;
+using WellnessTracer.Domain.Entities;
+using WellnessTracer.Infrastructure.Persistence;
+
+namespace WellnessTracer.Api.Controllers;
+
+/// <summary>
+/// Su tüketimi kayıtları Controller
+/// </summary>
+[ApiController]
+[Route("api/[controller]")]
+[Authorize] // ← Tüm endpoint'ler token gerektirir
+public class WaterIntakeController : ControllerBase
+{
+    private readonly AppDbContext _context;
+    private readonly ILogger<WaterIntakeController> _logger;
+
+    public WaterIntakeController(
+        AppDbContext context,
+        ILogger<WaterIntakeController> logger)
+    {
+        _context = context;
+        _logger = logger;
+    }
+
+    // Helper: Giriş yapmış kullanıcının ID'sini al
+    private Guid GetCurrentUserId()
+    {
+        var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        return Guid.Parse(userIdClaim!);
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // GET ALL - Tüm Su Kayıtlarım
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Kullanıcının tüm su tüketim kayıtlarını getirir
+    /// </summary>
+    /// <returns>Su kayıtları listesi</returns>
+    [HttpGet]
+    public async Task<IActionResult> GetMyWaterIntakes()
+    {
+        try
+        {
+            var userId = GetCurrentUserId();
+
+            var waters = await _context.WaterIntakes
+                .Where(w => w.UserId == userId)
+                .OrderByDescending(w => w.ConsumedAt)
+                .Select(w => new WaterIntakeDto
+                {
+                    Id = w.Id,
+                    UserId = w.UserId,
+                    AmountInMl = w.AmountInMl,
+                    AmountInLiters = w.AmountInLiters,
+                    Glasses = w.Glasses,
+                    ConsumedAt = w.ConsumedAt,
+                    Note = w.Note,
+                    CreatedAt = w.CreatedAt
+                })
+                .ToListAsync();
+
+            return Ok(waters);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "GetMyWaterIntakes hatası");
+            return StatusCode(500, new { message = "Bir hata oluştu" });
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // GET BY ID - Belirli Bir Su Kaydı
+    // ═══════════════════════════════════════════════════════════
+
+    ///- <summary>
+    /// Belirli bir su kaydını getirir
+    /// </summary>
+    /// <param name="id">Kayıt ID</param>
+    /// <returns>Su kaydı</returns>
+    [HttpGet("{id}")]
+    public async Task<IActionResult> GetWaterIntake(Guid id)
+    {
+        try
+        {
+            var userId = GetCurrentUserId();
+
+            var water = await _context.WaterIntakes
+                .Where(w => w.Id == id && w.UserId == userId) // Sadece kendi kaydına erişebilir
+                .Select(w => new WaterIntakeDto
+                {
+                    Id = w.Id,
+                    UserId = w.UserId,
+                    AmountInMl = w.AmountInMl,
+                    AmountInLiters = w.AmountInLiters,
+                    Glasses = w.Glasses,
+                    ConsumedAt = w.ConsumedAt,
+                    Note = w.Note,
+                    CreatedAt = w.CreatedAt
+                })
+                .FirstOrDefaultAsync();
+
+            if (water == null)
+            {
+                return NotFound(new { message = "Kayıt bulunamadı" });
+            }
+
+            return Ok(water);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "GetWaterIntake hatası: {Id}", id);
+            return StatusCode(500, new { message = "Bir hata oluştu" });
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // CREATE - Yeni Su Kaydı Oluştur
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Yeni su tüketimi kaydı oluşturur
+    /// </summary>
+    /// <param name="dto">Kayıt bilgileri</param>
+    /// <returns>Oluşturulan kayıt</returns>
+    [HttpPost]
+    public async Task<IActionResult> CreateWaterIntake([FromBody] CreateWaterIntakeDto dto)
+    {
+        try
+        {
+            if (!ModelState.IsValid)
+            {
+                return BadRequest(ModelState);
+            }
+
+            var userId = GetCurrentUserId();
+
+            // Yeni kayıt oluştur
+            var water = new WaterIntake
+            {
+                UserId = userId,
+                AmountInMl = dto.AmountInMl,
+                ConsumedAt = dto.ConsumedAt ?? DateTime.UtcNow, // Belirtilmemişse şimdi
+                Note = dto.Note
+            };
+
+            _context.WaterIntakes.Add(water);
+            await _context.SaveChangesAsync();
+
+            // Response DTO
+            var waterDto = new WaterIntakeDto
+            {
+                Id = water.Id,
+                UserId = water.UserId,
+                AmountInMl = water.AmountInMl,
+                AmountInLiters = water.AmountInLiters,
+                Glasses = water.Glasses,
+                ConsumedAt = water.ConsumedAt,
+                Note = water.Note,
+                CreatedAt = water.CreatedAt
+            };
+
+            _logger.LogInformation("Su kaydı oluşturuldu: {Id}", water.Id);
+
+            // 201 Created + Location header
+            return CreatedAtAction(
+                nameof(GetWaterIntake), 
+                new { id = water.Id }, 
+                waterDto
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "CreateWaterIntake hatası");
+            return StatusCode(500, new { message = "Bir hata oluştu" });
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // UPDATE - Su Kaydını Güncelle
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Mevcut su kaydını günceller
+    /// </summary>
+    /// <param name="id">Kayıt ID</param>
+    /// <param name="dto">Güncellenecek bilgiler</param>
+    /// <returns>Güncellenmiş kayıt</returns>
+    [HttpPut("{id}")]
+    public async Task<IActionResult> UpdateWaterIntake(Guid id, [FromBody] UpdateWaterIntakeDto dto)
+    {
+        try
+        {
+            if (!ModelState.IsValid)
+            {
+                return BadRequest(ModelState);
+            }
+
+            var userId = GetCurrentUserId();
+
+            // Kaydı bul (sadece kendi kaydı)
+            var water = await _context.WaterIntakes
+                .FirstOrDefaultAsync(w => w.Id == id && w.UserId == userId);
+
+            if (water == null)
+            {
+                return NotFound(new { message = "Kayıt bulunamadı" });
+            }
+
+            // Güncellemeleri uygula (sadece gönderilen alanlar)
+            if (dto.AmountInMl.HasValue)
+                water.AmountInMl = dto.AmountInMl.Value;
+
+            if (dto.ConsumedAt.HasValue)
+                water.ConsumedAt = dto.ConsumedAt.Value;
+
+            if (dto.Note != null)
+                water.Note = dto.Note;
+
+            await _context.SaveChangesAsync();
+
+            // Response DTO
+            var waterDto = new WaterIntakeDto
+            {
+                Id = water.Id,
+                UserId = water.UserId,
+                AmountInMl = water.AmountInMl,
+                AmountInLiters = water.AmountInLiters,
+                Glasses = water.Glasses,
+                ConsumedAt = water.ConsumedAt,
+                Note = water.Note,
+                CreatedAt = water.CreatedAt
+            };
+
+            _logger.LogInformation("Su kaydı güncellendi: {Id}", water.Id);
+
+            return Ok(waterDto);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "UpdateWaterIntake hatası: {Id}", id);
+            return StatusCode(500, new { message = "Bir hata oluştu" });
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // DELETE - Su Kaydını Sil
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Su kaydını siler (soft delete)
+    /// </summary>
+    /// <param name="id">Kayıt ID</param>
+    /// <returns>Başarı mesajı</returns>
+    [HttpDelete("{id}")]
+    public async Task<IActionResult> DeleteWaterIntake(Guid id)
+    {
+        try
+        {
+            var userId = GetCurrentUserId();
+
+            var water = await _context.WaterIntakes
+                .FirstOrDefaultAsync(w => w.Id == id && w.UserId == userId);
+
+            if (water == null)
+            {
+                return NotFound(new { message = "Kayıt bulunamadı" });
+            }
+
+            // Soft delete (AppDbContext.SaveChanges otomatik yapar)
+            _context.WaterIntakes.Remove(water);
+            await _context.SaveChangesAsync();
+
+            _logger.LogInformation("Su kaydı silindi: {Id}", id);
+
+            return Ok(new { message = "Kayıt başarıyla silindi" });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DeleteWaterIntake hatası: {Id}", id);
+            return StatusCode(500, new { message = "Bir hata oluştu" });
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // TODAY - Bugünkü Kayıtlar
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Bugünkü su tüketim kayıtlarını ve toplamını getirir
+    /// </summary>
+    /// <returns>Bugünkü kayıtlar ve toplam</returns>
+    [HttpGet("today")]
+    public async Task<IActionResult> GetTodayWaterIntakes()
+    {
+        try
+        {
+            var userId = GetCurrentUserId();
+            var today = DateTime.UtcNow.Date;
+
+            var waters = await _context.WaterIntakes
+                .Where(w => w.UserId == userId && w.ConsumedAt.Date == today)
+                .OrderByDescending(w => w.ConsumedAt)
+                .Select(w => new WaterIntakeDto
+                {
+                    Id = w.Id,
+                    UserId = w.UserId,
+                    AmountInMl = w.AmountInMl,
+                    AmountInLiters = w.AmountInLiters,
+                    Glasses = w.Glasses,
+                    ConsumedAt = w.ConsumedAt,
+                    Note = w.Note,
+                    CreatedAt = w.CreatedAt
+                })
+                .ToListAsync();
+
+            var totalMl = waters.Sum(w => w.AmountInMl);
+            var totalLiters = totalMl / 1000m;
+
+            return Ok(new
+            {
+                date = today,
+                totalMl,
+                totalLiters,
+                totalGlasses = totalMl / 250m,
+                count = waters.Count,
+                records = waters
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "GetTodayWaterIntakes hatası");
+            return StatusCode(500, new { message = "Bir hata oluştu" });
+        }
+    }
+}
+
+
+
+
+
+Build ve Test
+
+cd ~/wellness-tracer/backend
+
+# Build
+dotnet build
+
+# API'yi başlat
+cd src/WellnessTracer.Api
+dotnet run
+```
+
+**Beklenen çıktı:**
+```
+info: Microsoft.Hosting.Lifetime[14]
+      Now listening on: http://localhost:5000
+
+
+
+
+ŞİMDİYE KADAR NE YAPTIK?
+✅ AuthController - Register, Login, Me, Logout
+✅ WaterIntakeController - CRUD + Today endpoint
+✅ JWT Authentication - Token doğrulama
+✅ Validation - DataAnnotations ile
+
+
+SWAGGER İLE API TESTİ
+
+API 'yi başlat
+
+cd ~/wellness-tracer/backend/src/WellnessTracer.Api
+
+dotnet run
+```
+
+**Beklenen çıktı:**
+```
+info: Microsoft.Hosting.Lifetime[14]
+      Now listening on: http://localhost:5000
+info: Microsoft.Hosting.Lifetime[0]
+      Application started. Press Ctrl+C to shut down.
+```
+
+---
+
+### Adım 2: Swagger'ı Açalım
+
+Tarayıcınızda:
+```
+http://localhost:5000/swagger
+```
+
+**Görecekleriniz:**
+```
+Wellness Tracer API v1
+
+Endpoints:
+───────────────────────────────────
+Auth
+  POST /api/Auth/register
+  POST /api/Auth/login
+  GET  /api/Auth/me
+  POST /api/Auth/logout
+
+WaterIntake
+  GET    /api/WaterIntake
+  POST   /api/WaterIntake
+  GET    /api/WaterIntake/{id}
+  PUT    /api/WaterIntake/{id}
+  DELETE /api/WaterIntake/{id}
+  GET    /api/WaterIntake/today
+
+
+TEST SENARYOSU (ADIM ADIM)
+TEST 1: Kullanıcı Kaydı (Register)
+1.1: POST /api/Auth/register'ı Aç
+Swagger'da Auth → POST /api/Auth/register → Try it out
+1.2: Request Body Doldur
+
+
+{
+  "firstName": "Talha",
+  "lastName": "Zeren",
+  "email": "talha@test.com",
+  "userName": "talhazeren",
+  "password": "Test123!",
+  "confirmPassword": "Test123!",
+  "dateOfBirth": "1995-01-15",
+  "gender": "Male"
+}
+
+
+
+Execute'a Tıkla
+Beklenen Response (200 OK):
+
+{
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "expiresAt": "2026-02-06T14:30:00Z",
+  "user": {
+    "id": "12345-abcd-6789...",
+    "firstName": "Talha",
+    "lastName": "Zeren",
+    "fullName": "Talha Zeren",
+    "email": "talha@test.com",
+    "userName": "talhazeren",
+    "dateOfBirth": "1995-01-15T00:00:00Z",
+    "gender": "Male",
+    "height": null,
+    "weight": null,
+    "bmi": null,
+    "age": 31,
+    "createdAt": "2026-02-05T14:30:00Z"
+  },
+  "message": "Kayıt başarılı! Hoş geldiniz!"
+}
+```
+
+#### 1.4: Token'ı Kopyalayın! 📋
+
+**ÖNEMLİ:** `token` değerini kopyalayın, sonra kullanacağız!
+```
+Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJuYW1laWQiOiIxMjM0NSIsImVtYWlsIjoidGFsaGFAdGVzdC5jb20iLCJuYW1lIjoidGFsaGF6ZXJlbiIsImdpdmVuX25hbWUiOiJUYWxoYSIsImZhbWlseV9uYW1lIjoiWmVyZW4iLCJqdGkiOiJhYmMtMTIzIiwiZXhwIjoxNzM1Njg5NjAwfQ.xyz123
+```
+
+---
+
+### TEST 2: Token'ı Swagger'a Ekleyelim (Authorization)
+
+#### 2.1: Authorize Butonuna Tıklayın
+
+Swagger sayfasının **sağ üst köşesinde** 🔓 **Authorize** butonu var.
+
+#### 2.2: Token'ı Yapıştırın
+```
+Value: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+       ^^^^^^ ← "Bearer " ön eki ekleyin!
+```
+
+**VEYA:**
+
+Sadece token'ı yapıştırın (Bearer otomatik eklenecek):
+```
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+
+
+Authorize'a Tıklayın
+Artık kilit simgesi kapalı 🔒 olmalı!
+
+TEST 3: Me Endpoint (Token Kontrolü)
+3.1: GET /api/Auth/me'yi Aç
+Auth → GET /api/Auth/me → Try it out → Execute
+Beklenen Response (200 OK):
+
+
+{
+  "id": "12345-abcd-6789...",
+  "firstName": "Talha",
+  "lastName": "Zeren",
+  "fullName": "Talha Zeren",
+  "email": "talha@test.com",
+  "userName": "talhazeren",
+  "dateOfBirth": "1995-01-15T00:00:00Z",
+  "gender": "Male",
+  "age": 31,
+  "createdAt": "2026-02-05T14:30:00Z"
+}
+
+
+TEST 4: Su Kaydı Oluşturma
+4.1: POST /api/WaterIntake'i Aç
+WaterIntake → POST /api/WaterIntake → Try it out
+4.2: Request Body
+
+{
+  "amountInMl": 250,
+  "consumedAt": "2026-02-05T10:30:00Z",
+  "note": "Sabah kahvaltıda"
+}
+
+4.3: Execute
+Beklenen Response (201 Created):
+
+{
+  "id": "water-id-123...",
+  "userId": "12345-abcd-6789...",
+  "amountInMl": 250,
+  "amountInLiters": 0.25,
+  "glasses": 1,
+  "consumedAt": "2026-02-05T10:30:00Z",
+  "note": "Sabah kahvaltıda",
+  "createdAt": "2026-02-05T14:30:00Z"
+}
+
+
+TEST 5: Tüm Su Kayıtlarını Getir
+5.1: GET /api/WaterIntake
+WaterIntake → GET /api/WaterIntake → Execute
+Beklenen Response (200 OK):
+
+
+[
+  {
+    "id": "water-id-123...",
+    "userId": "12345-abcd-6789...",
+    "amountInMl": 250,
+    "amountInLiters": 0.25,
+    "glasses": 1,
+    "consumedAt": "2026-02-05T10:30:00Z",
+    "note": "Sabah kahvaltıda",
+    "createdAt": "2026-02-05T14:30:00Z"
+  }
+]
+
+
+TEST 6: Birkaç Kayıt Daha Ekleyelim
+POST /api/WaterIntake ile:
+
+{
+  "amountInMl": 500,
+  "note": "Öğle yemeğinde"
+}
+json{
+  "amountInMl": 300,
+  "note": "İkindi çayı"
+}
+json{
+  "amountInMl": 400,
+  "note": "Akşam yemeği"
+}
+
+
+TEST 7: Bugünkü Toplam
+7.1: GET /api/WaterIntake/today
+WaterIntake → GET /api/WaterIntake/today → Execute
+Beklenen Response (200 OK):
+
+
+{
+  "date": "2026-02-05T00:00:00Z",
+  "totalMl": 1450,
+  "totalLiters": 1.45,
+  "totalGlasses": 5.8,
+  "count": 4,
+  "records": [
+    { "amountInMl": 400, "note": "Akşam yemeği" },
+    { "amountInMl": 300, "note": "İkindi çayı" },
+    { "amountInMl": 500, "note": "Öğle yemeğinde" },
+    { "amountInMl": 250, "note": "Sabah kahvaltıda" }
+  ]
+}
+
+TEST 8: Güncelleme (PUT)
+8.1: Bir Kayıt ID'si Kopyalayın
+Yukarıdaki listeden bir id kopyalayın.
+8.2: PUT /api/WaterIntake/{id}
+WaterIntake → PUT /api/WaterIntake/{id}
+id: water-id-123... (kopyaladığınız ID)
+Request Body:
+
+{
+  "amountInMl": 600,
+  "note": "Sabah kahvaltıda (güncellendi)"
+}
+
+Execute
+Response (200 OK):
+{
+  "id": "water-id-123...",
+  "amountInMl": 600,  // ← Güncellendi!
+  "note": "Sabah kahvaltıda (güncellendi)"
+}
+
+TEST 9: Silme (DELETE)
+9.1: DELETE /api/WaterIntake/{id}
+id: Silmek istediğiniz kayıt ID'si
+Execute
+Response (200 OK):
+{
+  "message": "Kayıt başarıyla silindi"
+}
+
+9.2: Tekrar Listeyi Getirin
+GET /api/WaterIntake → Sildiğiniz kayıt listede yok!
+✅ Soft delete çalışıyor!
+
+TEST 10: Token Olmadan Erişim Deneyelim
+10.1: Authorize'dan Çıkın
+🔒 Authorize → Logout
+10.2: GET /api/WaterIntake Deneyin
+Execute
+Beklenen Response (401 Unauthorized):
+
+{
+  "type": "https://tools.ietf.org/html/rfc7235#section-3.1",
+  "title": "Unauthorized",
+  "status": 401
+}
+------------------------------
+DATABASE KONTROLÜ
+PostgreSQL'de verileri görelim:
+
+
+# Container'a bağlan
+docker exec -it wellness_db psql -U wellnessuser -d wellnessdb
+
+# Kullanıcıları listele
+SELECT id, first_name, last_name, email, user_name FROM users;
+
+# Su kayıtlarını listele
+SELECT id, user_id, amount_in_ml, consumed_at, note FROM water_intakes WHERE is_deleted = false;
+
+# Bugünkü toplam
+SELECT SUM(amount_in_ml) as total_ml FROM water_intakes WHERE consumed_at::date = CURRENT_DATE AND is_deleted = false;
+
+# Çık
+\q
+
+--------------------------------------------------
+Harika! 🎉 Login ekranını yazalım ve backend API'mizi bağlayalım!
+
+🔐 LOGIN EKRANI OLUŞTURMA
+Önce Planlama Yapalım
+Login ekranında neler olacak?
+┌─────────────────────────────┐
+│                             │
+│    🏥 Wellness Tracer       │
+│                             │
+│  ┌───────────────────────┐  │
+│  │ Email                 │  │
+│  └───────────────────────┘  │
+│                             │
+│  ┌───────────────────────┐  │
+│  │ Password              │  │
+│  └───────────────────────┘  │
+│                             │
+│  ┌───────────────────────┐  │
+│  │      GİRİŞ YAP        │  │
+│  └───────────────────────┘  │
+│                             │
+│  Hesabınız yok mu? KAYDOL   │
+│                             │
+└─────────────────────────────┘
+
+📁 ADIM 1: Klasör Yapısını Oluşturma
+bashcd ~/wellness-tracer/frontend/wellness-app
+
+# Screens klasörü oluştur
+mkdir -p screens
+
+# Services klasörü (API çağrıları için)
+mkdir -p services
+
+# Types klasörü (TypeScript tipleri için)
+mkdir -p types
+
+# Utils klasörü (yardımcı fonksiyonlar)
+mkdir -p utils
+
+🔧 ADIM 2: API Servisini Oluşturma
+2.1: API Config (Sabitler)
+bashcode constants/api.ts
+constants/api.ts:
+typescript// API Base URL
+// ⚠️ ÖNEMLI: localhost yerine bilgisayarınızın IP adresini kullanın!
+// Telefon localhost'a erişemez!
+
+// Mac'te IP adresinizi öğrenmek için:
+// Terminal: ifconfig | grep "inet " | grep -v 127.0.0.1
+
+export const API_BASE_URL = 'http://192.168.1.100:5000/api';
+// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+// BU IP'yi kendi bilgisayarınızın IP'si ile değiştirin!
+
+// Alternatif (eğer iOS Simulator kullanıyorsanız):
+// export const API_BASE_URL = 'http://localhost:5000/api';
+
+// API Endpoints
+export const API_ENDPOINTS = {
+  AUTH: {
+    REGISTER: '/Auth/register',
+    LOGIN: '/Auth/login',
+    ME: '/Auth/me',
+    LOGOUT: '/Auth/logout',
+  },
+  WATER_INTAKE: {
+    BASE: '/WaterIntake',
+    TODAY: '/WaterIntake/today',
+  },
+};
+💡 IP Adresinizi Bulma:
+bash# Mac/Linux
+ifconfig | grep "inet " | grep -v 127.0.0.1
+
+# Çıktı:
+# inet 192.168.1.100 netmask 0xffffff00 broadcast 192.168.1.255
+#      ^^^^^^^^^^^^^^ ← Bu IP'yi kullanın
+
+2.2: TypeScript Tipleri
+bashcode types/auth.types.ts
+types/auth.types.ts:
+typescript// Login Request
+export interface LoginRequest {
+  email: string;
+  password: string;
+  rememberMe?: boolean;
+}
+
+// Register Request
+export interface RegisterRequest {
+  firstName: string;
+  lastName: string;
+  email: string;
+  userName: string;
+  password: string;
+  confirmPassword: string;
+  dateOfBirth?: string;
+  gender?: string;
+}
+
+// User DTO
+export interface User {
+  id: string;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  email: string;
+  userName: string;
+  dateOfBirth?: string;
+  gender?: string;
+  height?: number;
+  weight?: number;
+  bmi?: number;
+  age?: number;
+  createdAt: string;
+}
+
+// Auth Response
+export interface AuthResponse {
+  token: string;
+  expiresAt: string;
+  user: User;
+  message: string;
+}
+
+// Error Response
+export interface ErrorResponse {
+  message: string;
+  errors?: string[];
+}
+TypeScript Neden?
+typescript// ❌ JavaScript (hata runtime'da)
+const data = response.data;
+console.log(data.userr); // Typo! Ama çalışır, undefined döner
+
+// ✅ TypeScript (hata compile time'da)
+const data: AuthResponse = response.data;
+console.log(data.userr); // ❌ HATA! "userr" yok, "user" olmalı
+//              ^^^^^ IDE kırmızı çizer
+
+2.3: Auth Service (API Çağrıları)
+bashcode services/authService.ts
+services/authService.ts:
+typescriptimport AsyncStorage from '@react-native-async-storage/async-storage';
+import { API_BASE_URL, API_ENDPOINTS } from '../constants/api';
+import type { 
+  LoginRequest, 
+  RegisterRequest, 
+  AuthResponse, 
+  User 
+} from '../types/auth.types';
+
+// Token storage key
+const TOKEN_KEY = '@wellness_token';
+
+// ═══════════════════════════════════════════════════════════
+// AUTH SERVICE CLASS
+// ═══════════════════════════════════════════════════════════
+
+class AuthService {
+  
+  // ─────────────────────────────────────────────────────────
+  // LOGIN - Giriş Yap
+  // ─────────────────────────────────────────────────────────
+  
+  async login(credentials: LoginRequest): Promise<AuthResponse> {
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}${API_ENDPOINTS.AUTH.LOGIN}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(credentials),
+        }
+      );
+
+      // Response JSON'a çevir
+      const data = await response.json();
+
+      // Hata kontrolü
+      if (!response.ok) {
+        throw new Error(data.message || 'Giriş başarısız');
+      }
+
+      // Token'ı kaydet
+      await this.saveToken(data.token);
+
+      return data;
+    } catch (error) {
+      console.error('Login error:', error);
+      throw error;
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // REGISTER - Kayıt Ol
+  // ─────────────────────────────────────────────────────────
+  
+  async register(userData: RegisterRequest): Promise<AuthResponse> {
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}${API_ENDPOINTS.AUTH.REGISTER}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(userData),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || 'Kayıt başarısız');
+      }
+
+      // Token'ı kaydet
+      await this.saveToken(data.token);
+
+      return data;
+    } catch (error) {
+      console.error('Register error:', error);
+      throw error;
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // GET CURRENT USER - Mevcut Kullanıcı Bilgisi
+  // ─────────────────────────────────────────────────────────
+  
+  async getCurrentUser(): Promise<User> {
+    try {
+      const token = await this.getToken();
+
+      if (!token) {
+        throw new Error('Token bulunamadı');
+      }
+
+      const response = await fetch(
+        `${API_BASE_URL}${API_ENDPOINTS.AUTH.ME}`,
+        {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`,
+          },
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || 'Kullanıcı bilgisi alınamadı');
+      }
+
+      return data;
+    } catch (error) {
+      console.error('Get current user error:', error);
+      throw error;
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // LOGOUT - Çıkış Yap
+  // ─────────────────────────────────────────────────────────
+  
+  async logout(): Promise<void> {
+    try {
+      // Token'ı sil
+      await AsyncStorage.removeItem(TOKEN_KEY);
+    } catch (error) {
+      console.error('Logout error:', error);
+      throw error;
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // TOKEN MANAGEMENT - Token Yönetimi
+  // ─────────────────────────────────────────────────────────
+  
+  async saveToken(token: string): Promise<void> {
+    try {
+      await AsyncStorage.setItem(TOKEN_KEY, token);
+    } catch (error) {
+      console.error('Save token error:', error);
+      throw error;
+    }
+  }
+
+  async getToken(): Promise<string | null> {
+    try {
+      return await AsyncStorage.getItem(TOKEN_KEY);
+    } catch (error) {
+      console.error('Get token error:', error);
+      return null;
+    }
+  }
+
+  async isAuthenticated(): Promise<boolean> {
+    const token = await this.getToken();
+    return token !== null;
+  }
+}
+
+// Singleton instance
+export default new AuthService();
+
+2.4: AsyncStorage Package Kurulumu
+bash# AsyncStorage (token saklamak için)
+npx expo install @react-native-async-storage/async-storage
+AsyncStorage Nedir?
+typescript// AsyncStorage = Telefonda veri saklama (localStorage gibi)
+
+// Kaydet
+await AsyncStorage.setItem('key', 'value');
+
+// Oku
+const value = await AsyncStorage.getItem('key');
+
+// Sil
+await AsyncStorage.removeItem('key');
+
+🎨 ADIM 3: Login Screen UI
+bashcode screens/LoginScreen.tsx
+screens/LoginScreen.tsx:
+typescriptimport React, { useState } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  Alert,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+} from 'react-native';
+import authService from '../services/authService';
+import type { LoginRequest } from '../types/auth.types';
+
+export default function LoginScreen() {
+  // ═══════════════════════════════════════════════════════════
+  // STATE
+  // ═══════════════════════════════════════════════════════════
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  // ═══════════════════════════════════════════════════════════
+  // LOGIN HANDLER
+  // ═══════════════════════════════════════════════════════════
+
+  const handleLogin = async () => {
+    // Validation
+    if (!email || !password) {
+      Alert.alert('Hata', 'Lütfen tüm alanları doldurun');
+      return;
+    }
+
+    // Email format kontrolü (basit)
+    if (!email.includes('@')) {
+      Alert.alert('Hata', 'Geçerli bir email adresi girin');
+      return;
+    }
+
+    // Loading başlat
+    setLoading(true);
+
+    try {
+      // API çağrısı
+      const credentials: LoginRequest = {
+        email,
+        password,
+        rememberMe: true,
+      };
+
+      const response = await authService.login(credentials);
+
+      // Başarılı!
+      Alert.alert(
+        'Başarılı!',
+        `Hoş geldiniz ${response.user.fullName}!`,
+        [
+          {
+            text: 'Tamam',
+            onPress: () => {
+              // TODO: Ana ekrana yönlendir
+              console.log('User logged in:', response.user);
+            },
+          },
+        ]
+      );
+    } catch (error: any) {
+      // Hata!
+      Alert.alert(
+        'Giriş Başarısız',
+        error.message || 'Bir hata oluştu'
+      );
+    } finally {
+      // Loading bitir
+      setLoading(false);
+    }
+  };
+
+  // ═══════════════════════════════════════════════════════════
+  // UI
+  // ═══════════════════════════════════════════════════════════
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
+      <ScrollView 
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Logo/Başlık */}
+        <View style={styles.header}>
+          <Text style={styles.logo}>🏥</Text>
+          <Text style={styles.title}>Wellness Tracer</Text>
+          <Text style={styles.subtitle}>Sağlıklı yaşamın takipçisi</Text>
+        </View>
+
+        {/* Form */}
+        <View style={styles.form}>
+          {/* Email Input */}
+          <View style={styles.inputContainer}>
+            <Text style={styles.label}>Email</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="ornek@email.com"
+              placeholderTextColor="#999"
+              value={email}
+              onChangeText={setEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoComplete="email"
+              editable={!loading}
+            />
+          </View>
+
+          {/* Password Input */}
+          <View style={styles.inputContainer}>
+            <Text style={styles.label}>Şifre</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="••••••••"
+              placeholderTextColor="#999"
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              autoCapitalize="none"
+              editable={!loading}
+            />
+          </View>
+
+          {/* Login Button */}
+          <TouchableOpacity
+            style={[
+              styles.loginButton,
+              loading && styles.loginButtonDisabled,
+            ]}
+            onPress={handleLogin}
+            disabled={loading}
+          >
+            {loading ? (
+              <ActivityIndicator color="#FFF" />
+            ) : (
+              <Text style={styles.loginButtonText}>GİRİŞ YAP</Text>
+            )}
+          </TouchableOpacity>
+
+          {/* Register Link */}
+          <View style={styles.registerContainer}>
+            <Text style={styles.registerText}>Hesabınız yok mu? </Text>
+            <TouchableOpacity disabled={loading}>
+              <Text style={styles.registerLink}>KAYDOL</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+// STYLES
+// ═══════════════════════════════════════════════════════════
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#F8F9FA',
+  },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    padding: 24,
+  },
+  header: {
+    alignItems: 'center',
+    marginBottom: 48,
+  },
+  logo: {
+    fontSize: 64,
+    marginBottom: 16,
+  },
+  title: {
+    fontSize: 32,
+    fontWeight: 'bold',
+    color: '#2C3E50',
+    marginBottom: 8,
+  },
+  subtitle: {
+    fontSize: 16,
+    color: '#7F8C8D',
+  },
+  form: {
+    width: '100%',
+  },
+  inputContainer: {
+    marginBottom: 20,
+  },
+  label: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2C3E50',
+    marginBottom: 8,
+  },
+  input: {
+    backgroundColor: '#FFF',
+    borderRadius: 12,
+    padding: 16,
+    fontSize: 16,
+    borderWidth: 1,
+    borderColor: '#E1E8ED',
+  },
+  loginButton: {
+    backgroundColor: '#3498DB',
+    borderRadius: 12,
+    padding: 16,
+    alignItems: 'center',
+    marginTop: 8,
+    shadowColor: '#3498DB',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  loginButtonDisabled: {
+    backgroundColor: '#BDC3C7',
+    shadowOpacity: 0,
+  },
+  loginButtonText: {
+    color: '#FFF',
+    fontSize: 16,
+    fontWeight: 'bold',
+  },
+  registerContainer: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginTop: 24,
+  },
+  registerText: {
+    fontSize: 14,
+    color: '#7F8C8D',
+  },
+  registerLink: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#3498DB',
+  },
+});
+
+🔌 ADIM 4: Login Screen'i Ana Uygulamaya Ekleyin
+app/index.tsx dosyasını güncelleyin:
+typescriptimport LoginScreen from '../screens/LoginScreen';
+
+export default function Index() {
+  return <LoginScreen />;
+}
+
+🚀 ADIM 5: TEST EDELİM!
+5.1: Backend'in Çalıştığından Emin Olun
+bash# Ayrı bir terminal açın
+cd ~/wellness-tracer/backend/src/WellnessTracer.Api
+dotnet run
+
+# Çıktı:
+# Now listening on: http://localhost:5000
+5.2: React Native'i Çalıştırın
+bash# Frontend terminal
+cd ~/wellness-tracer/frontend/wellness-app
+npx expo start
+```
+
+### 5.3: Telefonda/Simulator'da Test Edin
+
+**Görecekleriniz:**
+```
+┌─────────────────────────────┐
+│         🏥                  │
+│   Wellness Tracer           │
+│ Sağlıklı yaşamın takipçisi  │
+│                             │
+│ Email                       │
+│ ┌───────────────────────┐   │
+│ │ ornek@email.com       │   │
+│ └───────────────────────┘   │
+│                             │
+│ Şifre                       │
+│ ┌───────────────────────┐   │
+│ │ ••••••••              │   │
+│ └───────────────────────┘   │
+│                             │
+│ ┌───────────────────────┐   │
+│ │     GİRİŞ YAP         │   │
+│ └───────────────────────┘   │
+│                             │
+│ Hesabınız yok mu? KAYDOL    │
+└─────────────────────────────┘
+```
+
+### 5.4: Gerçek Giriş Yapın!
+
+**Swagger'da oluşturduğunuz kullanıcı ile:**
+```
+Email: talha@test.com
+Password: Test123!
+```
+
+**GİRİŞ YAP** butonuna tıklayın!
+
+**Başarılı olursa:**
+```
+✅ Alert: "Hoş geldiniz Talha Zeren!"
+Console'da:
+javascriptUser logged in: {
+  id: "12345...",
+  fullName: "Talha Zeren",
+  email: "talha@test.com",
+  ...
+}
+
+🎓 KOD AÇIKLAMASI
+Şimdi yazdığımız kodu detaylıca açıklayayım. Devam edeyim mi? 🚀
+
+
+
+📋 ADIM 6: Register Screen (Kayıt Ekranı)
+bashcode screens/RegisterScreen.tsx
+screens/RegisterScreen.tsx:
+typescriptimport React, { useState } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  Alert,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+} from 'react-native';
+import authService from '../services/authService';
+import type { RegisterRequest } from '../types/auth.types';
+
+interface RegisterScreenProps {
+  onNavigateToLogin: () => void;
+}
+
+export default function RegisterScreen({ onNavigateToLogin }: RegisterScreenProps) {
+  // State
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [email, setEmail] = useState('');
+  const [userName, setUserName] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  // Register Handler
+  const handleRegister = async () => {
+    // Validation
+    if (!firstName || !lastName || !email || !userName || !password || !confirmPassword) {
+      Alert.alert('Hata', 'Lütfen tüm alanları doldurun');
+      return;
+    }
+
+    if (!email.includes('@')) {
+      Alert.alert('Hata', 'Geçerli bir email adresi girin');
+      return;
+    }
+
+    if (password.length < 6) {
+      Alert.alert('Hata', 'Şifre en az 6 karakter olmalıdır');
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      Alert.alert('Hata', 'Şifreler eşleşmiyor');
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      const userData: RegisterRequest = {
+        firstName,
+        lastName,
+        email,
+        userName,
+        password,
+        confirmPassword,
+      };
+
+      const response = await authService.register(userData);
+
+      Alert.alert(
+        'Başarılı!',
+        `Hoş geldiniz ${response.user.fullName}!`,
+        [
+          {
+            text: 'Tamam',
+            onPress: () => {
+              console.log('User registered:', response.user);
+              // TODO: Ana ekrana yönlendir
+            },
+          },
+        ]
+      );
+    } catch (error: any) {
+      Alert.alert('Kayıt Başarısız', error.message || 'Bir hata oluştu');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Header */}
+        <View style={styles.header}>
+          <Text style={styles.logo}>🏥</Text>
+          <Text style={styles.title}>Yeni Hesap</Text>
+          <Text style={styles.subtitle}>Wellness Tracer'a katılın</Text>
+        </View>
+
+        {/* Form */}
+        <View style={styles.form}>
+          {/* First Name */}
+          <View style={styles.inputContainer}>
+            <Text style={styles.label}>Ad</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Adınız"
+              value={firstName}
+              onChangeText={setFirstName}
+              editable={!loading}
+            />
+          </View>
+
+          {/* Last Name */}
+          <View style={styles.inputContainer}>
+            <Text style={styles.label}>Soyad</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Soyadınız"
+              value={lastName}
+              onChangeText={setLastName}
+              editable={!loading}
+            />
+          </View>
+
+          {/* Email */}
+          <View style={styles.inputContainer}>
+            <Text style={styles.label}>Email</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="ornek@email.com"
+              value={email}
+              onChangeText={setEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              editable={!loading}
+            />
+          </View>
+
+          {/* Username */}
+          <View style={styles.inputContainer}>
+            <Text style={styles.label}>Kullanıcı Adı</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="kullaniciadi"
+              value={userName}
+              onChangeText={setUserName}
+              autoCapitalize="none"
+              editable={!loading}
+            />
+          </View>
+
+          {/* Password */}
+          <View style={styles.inputContainer}>
+            <Text style={styles.label}>Şifre</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="••••••••"
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              autoCapitalize="none"
+              editable={!loading}
+            />
+          </View>
+
+          {/* Confirm Password */}
+          <View style={styles.inputContainer}>
+            <Text style={styles.label}>Şifre Tekrar</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="••••••••"
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+              secureTextEntry
+              autoCapitalize="none"
+              editable={!loading}
+            />
+          </View>
+
+          {/* Register Button */}
+          <TouchableOpacity
+            style={[styles.registerButton, loading && styles.registerButtonDisabled]}
+            onPress={handleRegister}
+            disabled={loading}
+          >
+            {loading ? (
+              <ActivityIndicator color="#FFF" />
+            ) : (
+              <Text style={styles.registerButtonText}>KAYDOL</Text>
+            )}
+          </TouchableOpacity>
+
+          {/* Login Link */}
+          <View style={styles.loginContainer}>
+            <Text style={styles.loginText}>Zaten hesabınız var mı? </Text>
+            <TouchableOpacity onPress={onNavigateToLogin} disabled={loading}>
+              <Text style={styles.loginLink}>GİRİŞ YAP</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#F8F9FA',
+  },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    padding: 24,
+  },
+  header: {
+    alignItems: 'center',
+    marginBottom: 32,
+  },
+  logo: {
+    fontSize: 48,
+    marginBottom: 12,
+  },
+  title: {
+    fontSize: 28,
+    fontWeight: 'bold',
+    color: '#2C3E50',
+    marginBottom: 8,
+  },
+  subtitle: {
+    fontSize: 14,
+    color: '#7F8C8D',
+  },
+  form: {
+    width: '100%',
+  },
+  inputContainer: {
+    marginBottom: 16,
+  },
+  label: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2C3E50',
+    marginBottom: 8,
+  },
+  input: {
+    backgroundColor: '#FFF',
+    borderRadius: 12,
+    padding: 16,
+    fontSize: 16,
+    borderWidth: 1,
+    borderColor: '#E1E8ED',
+  },
+  registerButton: {
+    backgroundColor: '#27AE60',
+    borderRadius: 12,
+    padding: 16,
+    alignItems: 'center',
+    marginTop: 8,
+    shadowColor: '#27AE60',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  registerButtonDisabled: {
+    backgroundColor: '#BDC3C7',
+    shadowOpacity: 0,
+  },
+  registerButtonText: {
+    color: '#FFF',
+    fontSize: 16,
+    fontWeight: 'bold',
+  },
+  loginContainer: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginTop: 24,
+  },
+  loginText: {
+    fontSize: 14,
+    color: '#7F8C8D',
+  },
+  loginLink: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#3498DB',
+  },
+});
+
+🧭 ADIM 7: Basit Navigation Sistemi
+LoginScreen'i güncelleyelim:
+bashcode screens/LoginScreen.tsx
+LoginScreen.tsx'e onNavigateToRegister prop ekleyin:
+typescript// Değişiklik 1: Props interface ekle
+interface LoginScreenProps {
+  onNavigateToRegister: () => void;
+}
+
+// Değişiklik 2: Props kullan
+export default function LoginScreen({ onNavigateToRegister }: LoginScreenProps) {
+  
+  // ... mevcut kod ...
+
+  // Değişiklik 3: Register link'i güncelle
+  <TouchableOpacity onPress={onNavigateToRegister} disabled={loading}>
+    <Text style={styles.registerLink}>KAYDOL</Text>
+  </TouchableOpacity>
+}
+
+🏠 ADIM 8: Ana Ekran (Home Screen)
+bashcode screens/HomeScreen.tsx
+screens/HomeScreen.tsx:
+typescriptimport React, { useState, useEffect } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  Alert,
+  ActivityIndicator,
+} from 'react-native';
+import authService from '../services/authService';
+import type { User } from '../types/auth.types';
+
+interface HomeScreenProps {
+  onLogout: () => void;
+}
+
+export default function HomeScreen({ onLogout }: HomeScreenProps) {
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // User bilgisini çek
+  useEffect(() => {
+    loadUserData();
+  }, []);
+
+  const loadUserData = async () => {
+    try {
+      const userData = await authService.getCurrentUser();
+      setUser(userData);
+    } catch (error: any) {
+      Alert.alert('Hata', error.message || 'Kullanıcı bilgisi alınamadı');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    Alert.alert(
+      'Çıkış Yap',
+      'Çıkış yapmak istediğinizden emin misiniz?',
+      [
+        { text: 'İptal', style: 'cancel' },
+        {
+          text: 'Çıkış',
+          style: 'destructive',
+          onPress: async () => {
+            await authService.logout();
+            onLogout();
+          },
+        },
+      ]
+    );
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#3498DB" />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.container}>
+      {/* Header */}
+      <View style={styles.header}>
+        <Text style={styles.greeting}>Merhaba,</Text>
+        <Text style={styles.userName}>{user?.fullName || 'Kullanıcı'}</Text>
+      </View>
+
+      {/* User Info Card */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>👤 Profil Bilgileri</Text>
+        <View style={styles.infoRow}>
+          <Text style={styles.label}>Email:</Text>
+          <Text style={styles.value}>{user?.email}</Text>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={styles.label}>Kullanıcı Adı:</Text>
+          <Text style={styles.value}>{user?.userName}</Text>
+        </View>
+        {user?.age && (
+          <View style={styles.infoRow}>
+            <Text style={styles.label}>Yaş:</Text>
+            <Text style={styles.value}>{user.age}</Text>
+          </View>
+        )}
+      </View>
+
+      {/* Quick Actions */}
+      <View style={styles.actionsContainer}>
+        <TouchableOpacity style={styles.actionButton}>
+          <Text style={styles.actionIcon}>💧</Text>
+          <Text style={styles.actionText}>Su Kaydet</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.actionButton}>
+          <Text style={styles.actionIcon}>🏃</Text>
+          <Text style={styles.actionText}>Egzersiz</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.actionButton}>
+          <Text style={styles.actionIcon}>😊</Text>
+          <Text style={styles.actionText}>Ruh Hali</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Logout Button */}
+      <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
+        <Text style={styles.logoutButtonText}>🚪 Çıkış Yap</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#F8F9FA',
+    padding: 24,
+  },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#F8F9FA',
+  },
+  header: {
+    marginTop: 40,
+    marginBottom: 32,
+  },
+  greeting: {
+    fontSize: 18,
+    color: '#7F8C8D',
+  },
+  userName: {
+    fontSize: 32,
+    fontWeight: 'bold',
+    color: '#2C3E50',
+    marginTop: 4,
+  },
+  card: {
+    backgroundColor: '#FFF',
+    borderRadius: 16,
+    padding: 20,
+    marginBottom: 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  cardTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#2C3E50',
+    marginBottom: 16,
+  },
+  infoRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#ECF0F1',
+  },
+  label: {
+    fontSize: 14,
+    color: '#7F8C8D',
+  },
+  value: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#2C3E50',
+  },
+  actionsContainer: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 24,
+  },
+  actionButton: {
+    flex: 1,
+    backgroundColor: '#FFF',
+    borderRadius: 12,
+    padding: 16,
+    alignItems: 'center',
+    marginHorizontal: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  actionIcon: {
+    fontSize: 32,
+    marginBottom: 8,
+  },
+  actionText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#2C3E50',
+  },
+  logoutButton: {
+    backgroundColor: '#E74C3C',
+    borderRadius: 12,
+    padding: 16,
+    alignItems: 'center',
+  },
+  logoutButtonText: {
+    color: '#FFF',
+    fontSize: 16,
+    fontWeight: 'bold',
+  },
+});
+
+🔀 ADIM 9: App Navigation Controller
+app/index.tsx'i tamamen güncelleyin:
+typescriptimport React, { useState, useEffect } from 'react';
+import { View, ActivityIndicator, StyleSheet } from 'react-native';
+import authService from '../services/authService';
+import LoginScreen from '../screens/LoginScreen';
+import RegisterScreen from '../screens/RegisterScreen';
+import HomeScreen from '../screens/HomeScreen';
+
+type Screen = 'login' | 'register' | 'home';
+
+export default function Index() {
+  const [currentScreen, setCurrentScreen] = useState<Screen>('login');
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+
+  // Uygulama açılışında token kontrolü
+  useEffect(() => {
+    checkAuthentication();
+  }, []);
+
+  const checkAuthentication = async () => {
+    try {
+      const isAuthenticated = await authService.isAuthenticated();
+      if (isAuthenticated) {
+        setCurrentScreen('home');
+      }
+    } catch (error) {
+      console.error('Auth check error:', error);
+    } finally {
+      setIsCheckingAuth(false);
+    }
+  };
+
+  // Loading screen
+  if (isCheckingAuth) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#3498DB" />
+      </View>
+    );
+  }
+
+  // Screen routing
+  if (currentScreen === 'login') {
+    return (
+      <LoginScreen
+        onNavigateToRegister={() => setCurrentScreen('register')}
+      />
+    );
+  }
+
+  if (currentScreen === 'register') {
+    return (
+      <RegisterScreen
+        onNavigateToLogin={() => setCurrentScreen('login')}
+      />
+    );
+  }
+
+  if (currentScreen === 'home') {
+    return (
+      <HomeScreen
+        onLogout={() => setCurrentScreen('login')}
+      />
+    );
+  }
+
+  return null;
+}
+
+const styles = StyleSheet.create({
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#F8F9FA',
+  },
+});
+
+✅ ADIM 10: Test Edelim!
+10.1: Backend Çalışıyor mu?
+bash# Backend terminal
+cd ~/wellness-tracer/backend/src/WellnessTracer.Api
+dotnet run
+10.2: Frontend Başlat
+bash# Frontend terminal
+cd ~/wellness-tracer/frontend/wellness-app
+npx expo start
+10.3: Test Senaryosu
+1. Yeni Kayıt:
+
+KAYDOL linkine tıklayın
+Formu doldurun
+KAYDOL butonuna tıklayın
+✅ Ana ekrana yönlendirilmeli
+
+2. Çıkış:
+
+Çıkış Yap butonuna tıklayın
+Onaylayın
+✅ Login ekranına dönmeli
+
+3. Tekrar Giriş:
+
+Email ve şifre girin
+GİRİŞ YAP
+✅ Ana ekrana gitmeli
+
+4. Uygulama Yeniden Başlatma:
+
+Uygulamayı kapatın
+Tekrar açın
+✅ Otomatik login olmalı (token varsa)
+
+
+🎉 TAMAMLANAN ÖZELLIKLER
+✅ Login Screen - Email/Password ile giriş
+✅ Register Screen - Yeni kullanıcı kaydı
+✅ Home Screen - Kullanıcı profili
+✅ Navigation - Ekranlar arası geçiş
+✅ Auth Service - API çağrıları
+✅ Token Management - AsyncStorage ile
+✅ Auto Login - Token varsa otomatik giriş
+✅ Logout - Güvenli çıkış
+
+
+Şimdi WaterIntake özelliğini ekleyelim:
+
+✅ Su kaydı ekleme ekranı
+✅ Bugünkü su tüketimi gösterimi
+✅ Su kayıtları listesi
+✅ Grafik gösterimi

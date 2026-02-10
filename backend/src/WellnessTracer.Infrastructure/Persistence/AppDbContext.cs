@@ -1,13 +1,78 @@
+using System.Reflection.Emit;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.Metadata.Internal;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using WellnessTracer.Domain.Entites;
+using WellnessTracer.Infrastructure.Persistence;
 
 namespace WellnessTracer.Infrastructure.Persistence
 {
+
+
+    public static class UtcDateAnnotation
+    {
+        private const string IsUtcAnnotation = "IsUtc";
+        private static readonly ValueConverter<DateTime, DateTime> UtcConverter = 
+        new ValueConverter<DateTime, DateTime>
+        (v => v.Kind == DateTimeKind.Utc ? v : DateTime.SpecifyKind(v,DateTimeKind.Utc),
+        v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+
+         private static readonly ValueConverter<DateTime?, DateTime?> UtcNullableConverter =
+        new ValueConverter<DateTime?, DateTime?>(
+            v => v.HasValue ? (v.Value.Kind == DateTimeKind.Utc ? v : DateTime.SpecifyKind(v.Value, DateTimeKind.Utc)) : v,
+            v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v);
+
+            public static PropertyBuilder<TProperty> IsUtc<TProperty>(
+            this PropertyBuilder<TProperty> builder, bool isUtc = true) =>
+            builder.HasAnnotation(IsUtcAnnotation, isUtc);
+
+            public static bool IsUtc(this IMutableProperty property) =>
+            ((bool?)property.FindAnnotation(IsUtcAnnotation)?.Value) ?? true;
+
+        public static void ApplUtcDateTimeConverter(this ModelBuilder builder)
+        {
+            
+            foreach(var entityType in builder.Model.GetEntityTypes())
+            {
+                foreach (var property in entityType.GetProperties())
+                {
+                    if (!property.IsUtc())
+                    {
+                        continue;
+                    }
+                    if (property.ClrType == typeof(DateTime))
+                    {
+                        property.SetValueConverter(UtcConverter);
+                    }
+                    if (property.ClrType == typeof(DateTime?))
+                    {
+                        property.SetValueConverter(UtcNullableConverter);
+                    }
+                    }
+                }
+            }
+        }
+            
+
+            
+
+        
+
+       
+
+
+    }
     
     public class AppDbContext : IdentityDbContext<User, IdentityRole<Guid>, Guid>
     {
+
+
+
+
         public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
         {
         }
@@ -25,6 +90,7 @@ namespace WellnessTracer.Infrastructure.Persistence
         {
             // Create the Identity schema
             base.OnModelCreating(modelBuilder);
+            modelBuilder.ApplUtcDateTimeConverter();
 
            // Move Idedentity tables to "Identity" schema
            modelBuilder.Entity<User>().ToTable("users", "public");
@@ -160,7 +226,7 @@ namespace WellnessTracer.Infrastructure.Persistence
             // Default Values.
           modelBuilder.Entity<User>()
             .Property(u => u.CreatedAt)
-            .HasDefaultValueSql("NOW()");
+            .HasDefaultValueSql("NOW() AT TIME ZONE 'UTC'");
 
         modelBuilder.Entity<User>()
             .Property(u => u.IsActive)
@@ -198,7 +264,7 @@ namespace WellnessTracer.Infrastructure.Persistence
         
             foreach(var entry in entries)
             {
-            if(entry.Entity is Domain.Common.BaseEntity baseEntity)
+            if(entry.Entity is WellnessTracer.Domain.Common.BaseEntity baseEntity)
             {
                 switch (entry.State)
                 {
@@ -222,4 +288,3 @@ namespace WellnessTracer.Infrastructure.Persistence
          }    
  
     }
-}

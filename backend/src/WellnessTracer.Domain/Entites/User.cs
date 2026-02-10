@@ -11,7 +11,7 @@ namespace WellnessTracer.Domain.Entites
         /// 
         public string FirstName { get; set; } = string.Empty;
         public string LastName { get; set; } = string.Empty;
-        public DateTime? DateOfBirth { get; set; }
+        public DateTime? DateOfBirth { get; set; } = DateTime.UtcNow; // Default value is set to the current date and time
         public string? Gender { get; set; }
         public decimal? Height { get; set; } // Height in centimeters
         public decimal? Weight { get; set; } // Weight in kilograms

@@ -33,7 +33,7 @@ namespace WellnessTracer.Application.DTOs.Auth
 
         [Required(ErrorMessage ="Doğum tarihinizi giriniz.")]
         [DataType(DataType.Date)]
-        public DateTime? DateofBirth { get; set; }
+        public DateTime? DateofBirth { get; set; } = DateTime.UtcNow;
 
         public string? Gender { get; set; } 
 

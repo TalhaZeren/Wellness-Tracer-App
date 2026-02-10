@@ -4,9 +4,9 @@ namespace WellnessTracer.Domain.Common
     {
         public Guid Id { get; set; } // for super unique identification.
 
-        public DateTime CreatedAt { get; set; } // to track when the entity was created.
+        public DateTime CreatedAt { get; set; } = DateTime.UtcNow; // to track when the entity was created.
 
-        public DateTime UpdatedAt { get; set; } // to track when the entity was last updated.
+        public DateTime UpdatedAt { get; set; } = DateTime.UtcNow; // to track when the entity was last updated.
 
         public bool IsDeleted { get; set; } // to implement soft deletion to be able to return the data if needed. That is very important
 
