@@ -1,4 +1,4 @@
-export const API_BASE_URL = "http://10.11.12.42:5000/api"
+export const API_BASE_URL = "http://localhost:5267/api/"
 
 export const API_ENDPOINTS = {
 
@@ -11,5 +11,6 @@ export const API_ENDPOINTS = {
     WATER_INTAKE:{
         BASE: '/WaterIntake',
         TODAY: '/WaterIntake/today'
-    }
-}
+    },
+    
+};

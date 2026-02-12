@@ -5,54 +5,54 @@ import type { LoginRequest,AuthResponse, RegisterRequest, User } from '../types/
 
 const TOKEN_KEY = '@wellness_token';
 
+
+async function safeReadJson(res: Response) {
+  const raw = await res.text();
+  try {
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return { message: raw }; // JSON değilse text'i message gibi taşı
+  }
+}
+
 class AuthService {
                         // For Login 
     async login(credentials : LoginRequest): Promise<AuthResponse> {
         try {
-            const response = await fetch (
-                '${API_BASE_URL}${API_ENDPOINTS.AUTH.LOGIN}',
-                {
-                    method : 'POST',
-                    headers :{
-                        'Content-Type' :'application/json',
-                    },
-                    body : JSON.stringify(credentials),
-                }
-            );
+            const url = `${API_BASE_URL}${API_ENDPOINTS.AUTH.LOGIN}`;
+                const response = await fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(credentials),
+            });
             // Convert the response to DTO 
 
-            const data = await response.json();
+            const data = await safeReadJson(response);
             
             //Check if there is error or not
             if (!response.ok){
                 throw new Error(data.message || 'Giriş başarısız.');
             }
             await this.saveToken(data.token)
-            return data;
-
+            return data as AuthResponse;
             }
-            catch(error){
-                console.error('Login Error:', error);
-                throw error;
-            }
-
-                
+            catch (error){
+            console.error('Login error:', error);
+            throw error;
+        }
     }
 
         async register(userData : RegisterRequest) : Promise<AuthResponse>
         {
             try {
-                const response = await fetch(
-                    '${API_BASE_URL}${API_ENDPOINTS.AUTH.REGISTER',
-                    {
-                        method : 'POST',
-                        headers : {
-                          'Content-Type' : 'application/json'
-                        },
-                        body: JSON.stringify(userData),
-                    }
+                const url = `${API_BASE_URL}${API_ENDPOINTS.AUTH.REGISTER}`;
+                const response = await fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(userData),
+                }
                 );
-                const data = await response.json();
+                const data = await safeReadJson(response)
 
                 if (!response.ok){
                     throw new Error(data.message || 'Kayıt başarısız');
@@ -75,19 +75,17 @@ class AuthService {
                 if(!token){
                     throw new Error('Token bulunamadı.');
                 }
-                const response = await fetch(
-                    '${API_BASE_URL}${API_ENDPOINTS.AUTH.ME}',
-                    {
-                        method : 'GET',
-                        headers : {
-                            'Content-Type' : 'application/json',
-                            'Authorization' : 'Bearer ${token}',
-                        },
-                    }
-                );
-                const data = await response.json();
+               const url = `${API_BASE_URL}${API_ENDPOINTS.AUTH.ME}`;
+                const response = await fetch(url, {
+                    method: "GET",
+                    headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${token}`,
+                    },
+                });
+                const data = await safeReadJson(response);
             if(!response.ok){
-                throw new Error(data.message || 'Kullanıcı bilgisi alınamado.');
+                throw new Error(data?.message || 'Kullanıcı bilgisi alınamado.');
             }
                 return data;
         }
@@ -97,7 +95,7 @@ class AuthService {
     }
 }
     
-    async logut(): Promise<void>{
+    async logout(): Promise<void>{
         try{
             // Token need to be deleted.
             await AsyncStorage.removeItem(TOKEN_KEY);

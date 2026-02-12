@@ -104,19 +104,20 @@ builder.Services.AddSwaggerGen(option =>
         }
     });
 });
-   
-
 
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("AllowReactNative", policy =>
+    options.AddPolicy("DevCors", policy =>
     {
-        policy.AllowAnyOrigin()
-              .AllowAnyHeader()
-              .AllowAnyMethod();
+        policy
+            .WithOrigins(
+                "http://localhost:8081",
+                "http://localhost:19006"
+            )
+            .AllowAnyHeader()
+            .AllowAnyMethod();
     });
 });
-
 
 var app = builder.Build();
 
@@ -127,7 +128,8 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-app.UseCors("AllowReactNative");
+app.UseRouting();
+app.UseCors("DevCors");
 
 app.UseAuthentication();
 app.UseAuthorization(); 
